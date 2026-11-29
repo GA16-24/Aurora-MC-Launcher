@@ -33,6 +33,7 @@ jobs:
       - name: 要先商量的改动（scripts/pr-policy.js）
         run: node scripts/pr-policy.js ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'origin/main' }}
       - name: ACKNOWLEDGEMENTS.md 和 credits.js 一致
+        if: ${{ !cancelled() }} # 上一步红了（维护者同意过的改动）也要查
         run: |
           node scripts/build-credits.js --public --out "$RUNNER_TEMP"
           diff -u ACKNOWLEDGEMENTS.md "$RUNNER_TEMP/ACKNOWLEDGEMENTS.md" || { echo "::error file=ACKNOWLEDGEMENTS.md::改了 src/renderer/js/credits.js 以后要运行 node scripts/build-credits.js --public"; exit 1; }

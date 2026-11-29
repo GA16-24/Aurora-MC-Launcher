@@ -28,17 +28,21 @@ const show = (cwd, rev, file) => { try { return git(cwd, 'show', `${rev}:${file}
 const json = (s) => { try { return s == null ? null : JSON.parse(s); } catch { return null; } };
 
 const IMAGES = /\.(png|jpe?g|gif|webp|ico|bmp)$/i;
+// 图片按文件头认，不按扩展名：改名成 .png 的 exe 照样算二进制（. 是任意一位）
+const MAGIC = { png: '89504e47', jpg: 'ffd8ff', jpeg: 'ffd8ff', gif: '47494638', webp: '52494646........57454250', ico: '00000100', bmp: '424d' };
+const realImage = (cwd, file) => { try { return new RegExp(`^${MAGIC[path.extname(file).slice(1).toLowerCase()]}`).test(execFileSync('git', ['cat-file', 'blob', `HEAD:${file}`], { cwd, maxBuffer: 256 * 1024 * 1024, windowsHide: true }).subarray(0, 12).toString('hex')); } catch { return false; } };
 // 不管 git 认不认成二进制都算：能运行的、装着别的东西的
 const PACKED = /\.(exe|dll|sys|msi|cab|jar|class|node|so|dylib|wasm|zip|7z|rar|gz|tgz|xz|bz2|tar|bin|dat)$|\.min\.(js|css)$/i;
 // 测试脚本本身照常审查；这几个决定整次检查过不过。.gitattributes 决定 git 把哪些文件当二进制（上面的检查靠它认）
 const CI_FILES = /(^|\/)\.gitattributes$|^\.github\/workflows\/|^scripts\/(pr-policy|pitfall-check|undef-check|layer-check|build-credits)\.js$|^scripts\/regress\/(run|harness)\.js$/;
-const HOST = /https?:\/\/([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/gi; // net.js 也不分大小写
+// 跳过 user:pass@ 再取主机；net.js 也不分大小写
+const HOST = /https?:\/\/(?:[^/\s@'"`]*@)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/gi;
 
 /** src 下面每个网址主机 → 出现在哪些文件 */
 function hostsAt(cwd, rev) {
   const out = new Map();
   let list = '';
-  try { list = git(cwd, 'grep', '-I', '-i', '-o', '-E', 'https?://[A-Za-z0-9.-]+', rev, '--', 'src'); } catch (e) { if (e.status !== 1) throw e; } // 1 = 一个都没有
+  try { list = git(cwd, 'grep', '-I', '-i', '-o', '-E', 'https?://[^/[:space:]"\'`]+', rev, '--', 'src'); } catch (e) { if (e.status !== 1) throw e; } // 1 = 一个都没有
   for (const line of list.split(/\r?\n/).filter(Boolean)) {
     const file = line.slice(rev.length + 1).replace(/:https?:\/\/.*$/i, '');
     for (const m of line.matchAll(HOST)) {
@@ -95,7 +99,7 @@ function check(cwd, baseArg) {
 
   for (const { st, file } of changed) {
     if (st === 'D') continue;
-    if (PACKED.test(file) || (binary.has(file) && !IMAGES.test(file))) add('二进制文件', file, st === 'A' ? '新加的' : '改过的');
+    if (IMAGES.test(file) ? !realImage(cwd, file) : (PACKED.test(file) || binary.has(file))) add('二进制文件', file, `${st === 'A' ? '新加的' : '改过的'}${IMAGES.test(file) ? '（扩展名是图片，内容不是）' : ''}`);
   }
   if (ciAtBase) for (const { file } of changed) if (CI_FILES.test(file)) add('CI 和检查脚本', file, '改了');
 
@@ -168,12 +172,16 @@ async function selfTest() {
     expect('复制进来的压缩过的第三方库', ['二进制文件']);
     write('docs/截图.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 3])); commit();
     expect('中文名字的图片：不算二进制', []);
+    write('src/main/icon.png', Buffer.from([0x4d, 0x5a, 0x90, 0, 3, 0, 0, 0])); commit();
+    expect('改名成 .png 的 exe', ['二进制文件']);
     write('src/工具.exe', 'MZ'); commit();
     expect('中文名字的 exe', ['二进制文件']);
     write('src/main/stats.js', "fetch('https://telemetry.example.org/v1?id=' + id);\n"); commit();
     expect('src 里新的网址主机', ['新的网址主机']);
     write('src/main/up.js', "get('HTTPS://Evil.Example.org/x');\n"); commit();
     expect('大写的网址也算', ['新的网址主机']);
+    write('src/main/up2.js', "get('https://user:pw@tracker.example.net/x');\n"); commit();
+    expect('带用户名的网址也算', ['新的网址主机']);
     write('scripts/notes.md', 'https://telemetry.example.org\n'); commit();
     expect('src 外面的网址不算', []);
     write('src/main/disclaimer.js', "module.exports = ['匿名统计'];\n"); commit();
